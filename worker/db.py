@@ -1,0 +1,43 @@
+"""Tiny Supabase (PostgREST) client using the service-role key. Runs only inside GitHub Actions."""
+import os
+from datetime import datetime, timezone
+
+import httpx
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+URL = os.environ["SUPABASE_URL"].rstrip("/")
+KEY = os.environ["SUPABASE_SERVICE_KEY"]
+# New-style secret keys (sb_secret_…) go in `apikey` only; legacy service_role JWTs also as Bearer.
+_H = {"apikey": KEY, "Content-Type": "application/json"}
+if not KEY.startswith("sb_"):
+    _H["Authorization"] = f"Bearer {KEY}"
+_c = httpx.Client(base_url=f"{URL}/rest/v1", headers=_H, timeout=60)
+
+
+def select(table: str, params: dict) -> list[dict]:
+    r = _c.get(f"/{table}", params=params)
+    r.raise_for_status()
+    return r.json()
+
+
+def insert(table: str, row: dict) -> dict:
+    r = _c.post(f"/{table}", json=row, headers={"Prefer": "return=representation"})
+    r.raise_for_status()
+    return r.json()[0]
+
+
+def update(table: str, match: dict, values: dict) -> list[dict]:
+    params = {k: f"eq.{v}" for k, v in match.items()}
+    r = _c.patch(f"/{table}", params=params, json=values, headers={"Prefer": "return=representation"})
+    r.raise_for_status()
+    return r.json()
+
+
+def claim(report_id: str) -> dict | None:
+    """Move a pending report to running. Returns the row, or None if someone else took it."""
+    rows = update("reports", {"id": report_id, "status": "pending"},
+                  {"status": "running", "started_at": now_iso(), "error": None})
+    return rows[0] if rows else None
