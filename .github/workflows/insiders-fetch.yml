@@ -1,0 +1,37 @@
+name: Insiders fetch (computer in Kuwait)
+
+# Boursa Kuwait refuses GitHub's servers, so this runs on a computer in Kuwait (self-hosted runner).
+# It refreshes the saved insiders list once after each market close; the Sunday report uses it.
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Fetch now even if the saved list is fresh"
+        type: boolean
+        default: false
+
+concurrency:
+  group: insiders-fetch
+  cancel-in-progress: false
+
+jobs:
+  fetch:
+    runs-on: [self-hosted, windows, kuwait]
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: powershell
+        working-directory: worker
+    env:
+      SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+      SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+      BROWSER_CHANNEL: chrome
+      PYTHONUNBUFFERED: "1"
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+      - run: python -m pip install -q -r requirements.txt
+      - run: |
+          if ("${{ inputs.force }}" -eq "true") { python main.py fetch-insiders --force } else { python main.py fetch-insiders }

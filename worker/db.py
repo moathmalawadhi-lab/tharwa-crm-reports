@@ -52,6 +52,11 @@ def update(table: str, match: dict, values: dict) -> list[dict]:
     return r.json()
 
 
+def upsert(table: str, row: dict) -> None:
+    r = _c.post(f"/{table}", json=row, headers={"Prefer": "resolution=merge-duplicates,return=minimal"})
+    r.raise_for_status()
+
+
 def claim(report_id: str) -> dict | None:
     """Move a pending report to running. Returns the row, or None if someone else took it."""
     rows = update("reports", {"id": report_id, "status": "pending"},

@@ -97,6 +97,29 @@ def tick() -> None:
                                                "error": "توقف التشغيل قبل اكتماله — أعد التشغيل"})
 
 
+def last_market_close(now: datetime) -> datetime:
+    """Most recent trading-day close (Sun–Thu, 13:00 Kuwait) at or before now."""
+    d = now
+    while True:
+        close = datetime.combine(d.date(), datetime.min.time(), KW).replace(hour=13)
+        if d.weekday() in (6, 0, 1, 2, 3) and close <= now:   # Sun..Thu
+            return close
+        d -= timedelta(days=1)
+
+
+def fetch_insiders(force: bool = False) -> None:
+    """Runs on the computer in Kuwait: refresh the saved insiders list once after each market close."""
+    from sections import insiders
+    snap = (db.select("snapshots", {"key": "eq.insiders", "select": "fetched_at"}) or [None])[0]
+    now = datetime.now(KW)
+    if snap and not force and datetime.fromisoformat(snap["fetched_at"]) >= last_market_close(now):
+        log.info("insiders list is already fresh (%s)", snap["fetched_at"])
+        return
+    data, count = insiders.fetch()
+    db.upsert("snapshots", {"key": "insiders", "data": data, "item_count": count, "fetched_at": db.now_iso()})
+    log.info("insiders list saved: %d people", count)
+
+
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "tick"
     if db.KEY and not db.has_admin_access():
@@ -110,6 +133,8 @@ if __name__ == "__main__":
         if out:
             with open(out, "a") as f:
                 f.write(f"work={'true' if work else 'false'}\n")
+    elif cmd == "fetch-insiders":
+        fetch_insiders(force="--force" in sys.argv)
     elif cmd == "run" and len(sys.argv) > 2 and sys.argv[2]:
         run_report(sys.argv[2])
     else:
