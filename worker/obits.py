@@ -22,9 +22,14 @@ ARABIC_WORD = re.compile(r"^[ء-ي٠-٩ٱ-ۓـ]+$")
 _DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 
 
+REL_WORDS = "زوجة|زوجه|أرملة|ارملة|ارمله|أرمله|ابنة|إبنة|كريمة|والدة|طليقة"
+MID_RELATION = re.compile(r"[\s(،,ـ\-–]+(?:" + REL_WORDS + r")(?=[\s:/])\s*[:/]?\s*")
+
+
 def _clean(s: str) -> str:
-    s = re.sub(r"[‎‏‪-‮]", "", s)
-    return re.sub(r"\s+", " ", s).strip(" \t،,:;.-–—()/")
+    s = re.sub(r"[\u200e\u200f\u202a-\u202e]", "", s)
+    s = re.sub(r"^[\s•·*▪●◦■□►\-–]+", "", s)          # list bullets
+    return re.sub(r"\s+", " ", s).strip(" \t،,:;.-–—()/•")
 
 
 def _is_name(s: str) -> bool:
@@ -38,7 +43,13 @@ def _is_name(s: str) -> bool:
 
 
 def _split_head(head: str) -> tuple[str, str]:
-    """'Name ـ زوجة X' / 'Name، أرملة/ X' → (name, relation)."""
+    """'Name ـ زوجة X' / 'Name، أرملة/ X' / 'Name (زوجة X' / 'Name أرملة: X' → (name, relation)."""
+    head = _clean(head)
+    m = MID_RELATION.search(head)
+    if m and len(head[:m.start()].split()) >= 2:
+        word = re.match(REL_WORDS, head[m.start():].lstrip(" (،,ـ-–")).group(0)
+        rest = _clean(head[m.end():])
+        return _clean(head[:m.start()]), (word + " " + rest).strip()
     parts = [_clean(p) for p in re.split(r"\s+ـ+\s+|\s*ـ\s+|،|,|\s+-\s+|\s+–\s+", head) if _clean(p)]
     if not parts:
         return "", ""
