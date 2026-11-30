@@ -99,6 +99,10 @@ def tick() -> None:
 
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "tick"
+    if db.KEY and not db.has_admin_access():
+        log.error("SUPABASE_SERVICE_KEY (%s) has no admin access: paste the Secret key (sb_secret_...), "
+                  "not the publishable/anon key", db.key_kind())
+        sys.exit(1)
     if cmd == "check":
         work = check()
         print(f"work={'true' if work else 'false'}")

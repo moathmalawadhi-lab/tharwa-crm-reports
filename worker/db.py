@@ -17,6 +17,22 @@ if not KEY.startswith("sb_"):
 _c = httpx.Client(base_url=f"{URL}/rest/v1", headers=_H, timeout=60)
 
 
+def key_kind() -> str:
+    """Which kind of key is configured (never the key itself)."""
+    if not KEY:
+        return "missing"
+    for p in ("sb_secret_", "sb_publishable_"):
+        if KEY.startswith(p):
+            return p.rstrip("_")
+    return "jwt" if KEY.startswith("eyJ") else "unknown"
+
+
+def has_admin_access() -> bool:
+    """The service key bypasses row security; the public key sees no profiles at all."""
+    r = _c.get("/profiles", params={"select": "id", "limit": "1"})
+    return r.status_code == 200 and bool(r.json())
+
+
 def select(table: str, params: dict) -> list[dict]:
     r = _c.get(f"/{table}", params=params)
     r.raise_for_status()
