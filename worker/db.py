@@ -8,8 +8,8 @@ import httpx
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
-URL = os.environ["SUPABASE_URL"].rstrip("/")
-KEY = os.environ["SUPABASE_SERVICE_KEY"]
+URL = (os.environ.get("SUPABASE_URL") or "http://missing").rstrip("/")
+KEY = os.environ.get("SUPABASE_SERVICE_KEY") or ""
 # New-style secret keys (sb_secret_…) go in `apikey` only; legacy service_role JWTs also as Bearer.
 _H = {"apikey": KEY, "Content-Type": "application/json"}
 if not KEY.startswith("sb_"):

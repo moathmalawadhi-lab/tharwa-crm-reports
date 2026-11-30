@@ -70,6 +70,9 @@ def due_sections() -> list[dict]:
 
 def check() -> bool:
     """Cheap test run every few minutes: is there anything to do?"""
+    if not db.KEY:
+        log.warning("SUPABASE_SERVICE_KEY secret is not set yet; nothing to do")
+        return False
     pending = db.select("reports", {"select": "id", "status": "eq.pending", "limit": "1"})
     return bool(pending or due_sections())
 
