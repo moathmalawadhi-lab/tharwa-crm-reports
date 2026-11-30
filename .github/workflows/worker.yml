@@ -1,0 +1,58 @@
+name: Reports worker
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"       # every 10 min: requested reports + weekly schedules
+  workflow_dispatch:
+    inputs:
+      report_id:
+        description: "Report id to run (leave empty for the normal check)"
+        required: false
+
+concurrency:
+  group: reports-worker
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    defaults:
+      run:
+        working-directory: worker
+    env:
+      SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+      SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: worker/requirements.txt
+      - run: pip install -r requirements.txt
+
+      - name: Anything to do?
+        id: check
+        env:
+          REPORT_ID: ${{ inputs.report_id }}
+        run: |
+          if [[ -n "$REPORT_ID" ]]; then echo "work=true" >> "$GITHUB_OUTPUT"; else python main.py check; fi
+
+      - name: Cache browser
+        if: steps.check.outputs.work == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-${{ runner.os }}-v1
+      - name: Install browser
+        if: steps.check.outputs.work == 'true'
+        run: python -m playwright install --with-deps chromium
+
+      - name: Run
+        if: steps.check.outputs.work == 'true'
+        env:
+          REPORT_ID: ${{ inputs.report_id }}
+        run: |
+          if [[ "$REPORT_ID" =~ ^[0-9a-f-]{36}$ ]]; then python main.py run "$REPORT_ID"; else python main.py tick; fi
