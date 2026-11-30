@@ -32,6 +32,10 @@ jobs:
       PYTHONIOENCODING: utf-8
     steps:
       - uses: actions/checkout@v4
-      - run: python -m pip install -q -r requirements.txt
+      - name: Python packages (already on this computer; install only if missing)
+        run: |
+          python -c "import httpx, playwright" 2>$null
+          if ($LASTEXITCODE -ne 0) { python -m pip install --user -q -r requirements.txt }
+          exit 0
       - run: |
           if ("${{ inputs.force }}" -eq "true") { python main.py fetch-insiders --force } else { python main.py fetch-insiders }
