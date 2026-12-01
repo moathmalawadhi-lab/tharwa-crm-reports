@@ -44,12 +44,20 @@ const I = {
 };
 const icon = (name, cls) => h("span", { class: cls || "", html: I[name], "aria-hidden": "true", style: "display:inline-flex" });
 
-/* Brand pattern (the ث/T icon) as a repeating strip */
-const PATTERN = (() => {
-  const t = (x, r) => `<g transform="translate(${x} 10) rotate(${r} 40 40)" fill="#96ACB7"><rect x="0" y="0" width="16" height="12"/><rect x="20" y="0" width="16" height="12"/><rect x="40" y="0" width="40" height="12"/><path d="M42 18h12v12a40 40 0 0 1-40 40H6V58h8a28 28 0 0 0 28-28z"/></g>`;
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="100" viewBox="0 0 400 100">${t(0, 0)}${t(100, 180)}${t(200, 90)}${t(300, 270)}</svg>`;
-  return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
-})();
+I.more = '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>';
+I.plus = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>';
+I.copy = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>';
+
+/* Calls the "users" server function (accounts are managed on the server, never in the browser). */
+async function usersFn(body) {
+  const { data, error } = await sb.functions.invoke("users", { body });
+  if (error) {
+    let msg = error.message;
+    try { msg = (await error.context.json()).error || msg; } catch (_) { /* keep message */ }
+    throw new Error(msg);
+  }
+  return data;
+}
 
 /* ───────── dates (Kuwait time) ───────── */
 const kwToday = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kuwait" }).format(new Date());
@@ -75,8 +83,8 @@ function confirmDlg({ title, body, ok = "تأكيد", danger = false, input = nu
   form.replaceChildren(
     h("div", { class: "dlg-body" }, h("h2", {}, title), body ? h("p", { class: "muted" }, body) : null, input),
     h("div", { class: "dlg-actions" },
-      h("button", { class: "btn " + (danger ? "danger" : ""), value: "ok" }, ok),
-      h("button", { class: "btn ghost", value: "cancel", formnovalidate: true }, "إلغاء")));
+      h("button", { class: "btn " + (danger ? "destructive" : ""), value: "ok" }, ok),
+      h("button", { class: "btn tinted", value: "cancel", formnovalidate: true }, "إلغاء")));
   dlg.returnValue = "";
   dlg.showModal();
   return new Promise(res => dlg.addEventListener("close", () => res(dlg.returnValue === "ok"), { once: true }));
@@ -90,7 +98,8 @@ const statusBadge = st => ({
 const spinner = () => h("div", { class: "center" }, h("div", { class: "spinner", role: "progressbar", "aria-label": "جاري التحميل" }));
 function errText(e) {
   const m = (e && (e.message || e.error_description)) || String(e);
-  if (/Invalid login/i.test(m)) return "البريد أو كلمة السر غير صحيحة";
+  if (/Invalid login/i.test(m)) return "اسم المستخدم أو كلمة السر غير صحيحة";
+  if (/Failed to send a request|Failed to fetch|NetworkError/i.test(m)) return "تعذّر الاتصال، تأكد من الإنترنت وحاول مرة ثانية";
   if (/already registered|already exists/i.test(m)) return "هذا البريد مسجّل مسبقاً";
   if (/Password should be/i.test(m)) return "كلمة السر قصيرة (٨ أحرف على الأقل)";
   if (/Email not confirmed/i.test(m)) return "البريد لم يُؤكَّد بعد — افتح رسالة التأكيد في بريدك";
@@ -103,112 +112,86 @@ function busy(btn, on) { btn.disabled = on; if (on) { btn.dataset.t = btn.textCo
 function topbar(active) {
   const p = S.profile;
   const first = S.sections.find(s => s.enabled);
-  const initials = (p.full_name || p.email).trim().slice(0, 1);
+  const initials = (p.full_name || p.username || "?").trim().slice(0, 1);
   return h("header", { class: "topbar no-print" },
     h("div", { class: "topbar-in" },
       h("a", { class: "brand", href: first ? `#/s/${first.key}` : "#/" },
         h("img", { src: "assets/img/logo.png", alt: "ثروة" }),
-        h("span", { class: "brand-sub" }, h("b", {}, "CRM Reports"), "تقارير")),
+        h("span", { class: "brand-sub" }, "CRM Reports")),
       h("nav", { class: "nav", "aria-label": "القائمة" },
         h("a", { href: first ? `#/s/${first.key}` : "#/", "aria-current": active === "reports" ? "page" : null }, "التقارير"),
         p.role === "admin" ? h("a", { href: "#/admin/users", "aria-current": active === "admin" ? "page" : null }, "الإدارة") : null,
-        h("span", { class: "avatar", title: p.full_name || p.email }, initials),
-        h("button", { class: "icon-btn", title: "تسجيل الخروج", "aria-label": "تسجيل الخروج", onclick: logout, html: I.out }))));
+        h("button", { class: "me-btn", title: "حسابي", "aria-label": "حسابي", onclick: accountSheet }, initials))));
+}
+
+/* My account: name, username, change password, sign out */
+function accountSheet() {
+  const p = S.profile;
+  const dlg = document.getElementById("dlg"), form = document.getElementById("dlgForm");
+  const pw1 = h("input", { class: "input", type: "password", minlength: 8, autocomplete: "new-password", dir: "ltr", placeholder: "كلمة السر الجديدة" });
+  const pw2 = h("input", { class: "input", type: "password", minlength: 8, autocomplete: "new-password", dir: "ltr", placeholder: "تأكيد كلمة السر" });
+  const err = h("div", { class: "form-err", role: "alert" });
+  const save = h("button", { class: "btn", type: "button", onclick: async () => {
+    err.textContent = "";
+    if (pw1.value.length < 8) { err.textContent = "كلمة السر ٨ أحرف على الأقل"; return; }
+    if (pw1.value !== pw2.value) { err.textContent = "كلمتا السر غير متطابقتين"; return; }
+    busy(save, true);
+    const { error } = await sb.auth.updateUser({ password: pw1.value });
+    busy(save, false);
+    if (error) err.textContent = errText(error); else { dlg.close(); toast("تم تغيير كلمة السر"); }
+  } }, "حفظ كلمة السر");
+  form.replaceChildren(
+    h("div", { class: "dlg-body" },
+      h("div", { class: "kv", style: "gap:14px" }, h("span", { class: "avatar", style: "width:52px;height:52px;font-size:1.3rem" }, (p.full_name || p.username || "?").slice(0, 1)),
+        h("div", {}, h("h2", {}, p.full_name || p.username), h("div", { class: "muted small ltr", style: "text-align:right" }, "@" + (p.username || "")))),
+      h("div", { class: "section-title", style: "padding:8px 4px 0" }, "تغيير كلمة السر"),
+      h("div", { class: "group" }, pw1, pw2), err),
+    h("div", { class: "dlg-actions" }, save,
+      h("button", { class: "btn tinted", type: "button", onclick: () => { dlg.close(); logout(); } }, icon("out"), "تسجيل الخروج"),
+      h("button", { class: "btn plain", value: "cancel", formnovalidate: true }, "إغلاق")));
+  dlg.showModal();
 }
 function shell(active, ...content) {
   app.replaceChildren(topbar(active), h("main", { class: "wrap fade-in" }, ...content));
 }
 async function logout() { await sb.auth.signOut(); location.hash = "#/login"; }
 
-/* ───────── auth screens ───────── */
-function authFrame(title, eyebrow, ...content) {
+/* ───────── sign in ───────── */
+function authFrame(title, lead, ...content) {
   app.replaceChildren(h("div", { class: "auth" },
-    h("div", { class: "pattern top", style: `background-image:${PATTERN}` }),
-    h("div", { class: "pattern bottom", style: `background-image:${PATTERN}` }),
     h("div", { class: "auth-card fade-in" },
-      h("div", { class: "card" },
-        h("div", { class: "auth-logo" }, h("img", { src: "assets/img/logo.png", alt: "ثروة Tharwa" })),
-        h("div", { class: "auth-title" }, h("div", { class: "eyebrow" }, eyebrow || "CRM Reports"), h("h1", { style: "font-size:1.4rem;margin-top:4px" }, title)),
-        ...content))));
+      h("div", { class: "auth-logo" }, h("img", { src: "assets/img/logo.png", alt: "ثروة Tharwa" })),
+      h("h1", {}, title),
+      lead ? h("p", { class: "lead" }, lead) : null,
+      ...content)));
 }
 
 function viewLogin() {
   const err = h("div", { class: "form-err", role: "alert" });
-  const btn = h("button", { class: "btn block", type: "submit" }, "دخول");
+  const btn = h("button", { class: "btn block", type: "submit" }, "تسجيل الدخول");
+  const user = h("input", { class: "input", name: "username", required: true, autocomplete: "username", dir: "ltr", placeholder: "اسم المستخدم", "aria-label": "اسم المستخدم", autocapitalize: "none", spellcheck: "false" });
+  const pass = h("input", { class: "input", name: "password", type: "password", required: true, autocomplete: "current-password", dir: "ltr", placeholder: "كلمة السر", "aria-label": "كلمة السر" });
   const form = h("form", { onsubmit: async e => {
       e.preventDefault(); err.textContent = ""; busy(btn, true);
-      const fd = new FormData(form);
-      const { error } = await sb.auth.signInWithPassword({ email: fd.get("email").trim(), password: fd.get("password") });
+      try {
+        const s = await usersFn({ action: "login", username: user.value.trim(), password: pass.value });
+        const { error } = await sb.auth.setSession(s);
+        if (error) throw error;
+      } catch (ex) { err.textContent = errText(ex); pass.select(); }
       busy(btn, false);
-      if (error) err.textContent = errText(error);
     } },
-    h("label", { class: "field" }, h("span", {}, "البريد الإلكتروني"), h("input", { class: "input", name: "email", type: "email", required: true, autocomplete: "username", dir: "ltr" })),
-    h("label", { class: "field" }, h("span", {}, "كلمة السر"), h("input", { class: "input", name: "password", type: "password", required: true, autocomplete: "current-password", dir: "ltr" })),
-    err, btn);
-  authFrame("تسجيل الدخول", null, form,
-    h("p", { class: "switch" }, "ما عندك حساب؟ ", h("a", { href: "#/signup" }, "طلب حساب جديد")),
-    h("p", { class: "switch", style: "margin-top:6px" }, h("a", { href: "#/forgot" }, "نسيت كلمة السر")));
+    h("div", { class: "group" }, user, pass), err, btn);
+  authFrame("Tharwa CRM Reports", "سجّل دخولك باسم المستخدم وكلمة السر", form,
+    h("p", { class: "foot" }, "نسيت كلمة السر؟ تواصل مع مدير الأداة ليرسل لك كلمة سر جديدة."));
 }
 
-function viewSignup() {
-  const err = h("div", { class: "form-err", role: "alert" });
-  const btn = h("button", { class: "btn block", type: "submit" }, "إرسال الطلب");
-  const form = h("form", { onsubmit: async e => {
-      e.preventDefault(); err.textContent = ""; busy(btn, true);
-      const fd = new FormData(form);
-      const { data, error } = await sb.auth.signUp({
-        email: fd.get("email").trim(), password: fd.get("password"),
-        options: { data: { full_name: fd.get("name").trim() }, emailRedirectTo: location.origin + location.pathname },
-      });
-      busy(btn, false);
-      if (error) { err.textContent = errText(error); return; }
-      if (!data.session) authFrame("تحقق من بريدك", null, h("p", { class: "muted", style: "text-align:center" }, "أرسلنا لك رابط تأكيد. بعد التأكيد يوصل طلبك للمدير للموافقة."), h("p", { class: "switch" }, h("a", { href: "#/login" }, "رجوع لتسجيل الدخول")));
-    } },
-    h("label", { class: "field" }, h("span", {}, "الاسم"), h("input", { class: "input", name: "name", required: true, autocomplete: "name" })),
-    h("label", { class: "field" }, h("span", {}, "البريد الإلكتروني"), h("input", { class: "input", name: "email", type: "email", required: true, autocomplete: "username", dir: "ltr" })),
-    h("label", { class: "field" }, h("span", {}, "كلمة السر"), h("input", { class: "input", name: "password", type: "password", required: true, minlength: 8, autocomplete: "new-password", dir: "ltr" })),
-    err, btn);
-  authFrame("طلب حساب جديد", null, form, h("p", { class: "switch" }, "عندك حساب؟ ", h("a", { href: "#/login" }, "تسجيل الدخول")));
-}
-
-function viewForgot() {
-  const err = h("div", { class: "form-err", role: "alert" });
-  const btn = h("button", { class: "btn block", type: "submit" }, "أرسل رابط الاستعادة");
-  const form = h("form", { onsubmit: async e => {
-      e.preventDefault(); busy(btn, true);
-      const { error } = await sb.auth.resetPasswordForEmail(new FormData(form).get("email").trim(), { redirectTo: location.origin + location.pathname });
-      busy(btn, false);
-      if (error) err.textContent = errText(error); else { toast("إذا كان البريد مسجلاً، بيوصلك رابط الاستعادة"); location.hash = "#/login"; }
-    } },
-    h("label", { class: "field" }, h("span", {}, "البريد الإلكتروني"), h("input", { class: "input", name: "email", type: "email", required: true, dir: "ltr" })),
-    err, btn);
-  authFrame("استعادة كلمة السر", null, form, h("p", { class: "switch" }, h("a", { href: "#/login" }, "رجوع")));
-}
-
-function viewReset() {
-  const err = h("div", { class: "form-err", role: "alert" });
-  const btn = h("button", { class: "btn block", type: "submit" }, "حفظ");
-  const form = h("form", { onsubmit: async e => {
-      e.preventDefault(); busy(btn, true);
-      const { error } = await sb.auth.updateUser({ password: new FormData(form).get("password") });
-      busy(btn, false);
-      if (error) err.textContent = errText(error); else { S.recovery = false; toast("تم تغيير كلمة السر"); location.hash = "#/"; route(); }
-    } },
-    h("label", { class: "field" }, h("span", {}, "كلمة السر الجديدة"), h("input", { class: "input", name: "password", type: "password", required: true, minlength: 8, autocomplete: "new-password", dir: "ltr" })),
-    err, btn);
-  authFrame("كلمة سر جديدة", null, form);
-}
-
-function viewBlocked(status) {
-  authFrame(status === "disabled" ? "الحساب موقوف" : "طلبك قيد المراجعة", null,
-    h("p", { class: "muted", style: "text-align:center" }, status === "disabled"
-      ? "تم إيقاف هذا الحساب. تواصل مع مسؤول الأداة."
-      : "تم استلام طلبك. بتقدر تدخل بعد ما يوافق مسؤول الأداة على حسابك."),
-    h("div", { style: "margin-top:24px" }, h("button", { class: "btn ghost block", onclick: logout }, "تسجيل الخروج")));
+function viewBlocked() {
+  authFrame("الحساب مقفول", "تم قفل هذا الحساب. تواصل مع مدير الأداة.",
+    h("button", { class: "btn tinted block", onclick: logout }, "تسجيل الخروج"));
 }
 
 function viewNotConfigured() {
-  authFrame("الأداة غير مربوطة بعد", "إعداد", h("p", { class: "muted", style: "text-align:center" }, "عبّئ رابط Supabase والمفتاح العام في ملف config.js."));
+  authFrame("الأداة غير مربوطة بعد", "عبّئ رابط Supabase والمفتاح العام في ملف config.js.");
 }
 
 /* ───────── data ───────── */
@@ -234,7 +217,7 @@ function live(onChange) {
 /* ───────── section page ───────── */
 function reportItem(r, showKind) {
   return h("li", {}, h("a", { class: "item", href: `#/r/${r.id}` },
-    h("span", { class: "doc-ic", html: I.doc }),
+    h("span", { class: "tile", html: I.doc }),
     h("div", { class: "grow" },
       h("div", { class: "title" }, r.title),
       h("div", { class: "meta" },
@@ -274,7 +257,7 @@ async function viewSection(key) {
   };
 
   const side = [];
-  if (sec.supports_range) side.push(rangeCard(sec), h("section", { class: "card flush" }, h("div", { class: "card-head", style: "padding:20px 24px 0" }, h("h2", {}, "طلباتي")), mineBox));
+  if (sec.supports_range) side.push(rangeCard(sec), h("section", { class: "card flush" }, h("div", { class: "card-title" }, h("h2", {}, "طلباتي")), mineBox));
   side.push(h("section", { class: "card" }, h("h2", { style: "font-size:1.05rem;margin-bottom:8px" }, "موعد التقرير"),
     h("p", { class: "muted small" }, sec.schedule_enabled
       ? `يصدر تلقائياً كل ${DAYS[sec.schedule_dow]} الساعة ${sec.schedule_hour}:00 بتوقيت الكويت${sec.kind === "deaths" ? "، ويغطي الأيام السبعة السابقة (من الأحد إلى السبت)." : "، بالقائمة الكاملة وقت الإصدار."}`
@@ -287,8 +270,8 @@ async function viewSection(key) {
         S.sections.filter(s => s.enabled).map(s => h("a", { href: `#/s/${s.key}`, "aria-current": s.key === sec.key ? "page" : null }, s.name))) : null),
     h("div", { class: "grid cols-2" },
       h("section", { class: "card flush" },
-        h("div", { class: "toolbar" }, h("h2", { style: "font-size:1.1rem;margin-inline-end:auto" }, "التقارير المحفوظة"),
-          h("label", { class: "search", style: "max-width:280px" }, h("span", { html: I.search }), q)),
+        h("div", { class: "card-title" }, h("h2", {}, "التقارير المحفوظة")),
+        h("div", { class: "toolbar", style: "padding-top:6px" }, h("label", { class: "search" }, h("span", { html: I.search }), q)),
         listBox),
       h("div", { class: "grid" }, side)));
   load();
@@ -338,7 +321,7 @@ async function viewReport(id) {
 
   const head = h("div", { class: "page-head" },
     h("div", {},
-      h("a", { href: `#/s/${r.section_key}`, class: "btn ghost sm no-print", style: "margin-bottom:12px" }, icon("back"), sec.name),
+      h("a", { href: `#/s/${r.section_key}`, class: "btn plain sm no-print", style: "margin:0 -10px 10px" }, icon("back"), sec.name),
       h("h1", {}, r.title),
       h("p", { class: "sub muted" },
         r.period_start !== r.period_end ? `الفترة: من ${fmt(r.period_start)} إلى ${fmt(r.period_end)}` : `بتاريخ ${fmt(r.period_end)}`,
@@ -346,12 +329,12 @@ async function viewReport(id) {
         r.kind === "custom" ? " · طلب خاص" : "")),
     r.status === "done" ? h("div", { class: "kv no-print" },
       h("button", { class: "btn", onclick: () => exportExcel(r, sec) }, icon("xls"), "تحميل Excel"),
-      h("button", { class: "btn ghost", onclick: () => window.print() }, icon("print"), "PDF / طباعة")) : null);
+      h("button", { class: "btn tinted", onclick: () => window.print() }, icon("print"), "PDF / طباعة")) : null);
 
   if (r.status !== "done") {
     const box = r.status === "failed"
       ? h("div", { class: "card empty" }, h("h2", { style: "margin-bottom:8px;color:var(--bad)" }, "تعذّر إعداد التقرير"), h("p", {}, r.error || "خطأ غير معروف"),
-          S.profile.role === "admin" ? h("button", { class: "btn soft", style: "margin-top:16px", onclick: () => rerun(r) }, "إعادة التشغيل") : null)
+          S.profile.role === "admin" ? h("button", { class: "btn tinted", style: "margin-top:16px", onclick: () => rerun(r) }, "إعادة التشغيل") : null)
       : h("div", { class: "card empty" }, h("div", { class: "spinner", style: "margin:0 auto 16px" }), h("h2", {}, r.status === "running" ? "جاري البحث في المصادر…" : "بالانتظار…"),
           h("p", { class: "muted", style: "margin-top:8px" }, "البحث يبدأ خلال ١٠ دقائق تقريباً من الطلب. تقدر تسكر الصفحة وترجع لها بعدين."));
     shell("reports", head, box);
@@ -368,7 +351,7 @@ function searchBar(placeholder, onInput, countEl) {
   const q = h("input", { class: "input", type: "search", placeholder, "aria-label": placeholder, oninput: e => onInput(e.target.value.trim()) });
   return h("div", { class: "toolbar" }, h("label", { class: "search" }, h("span", { html: I.search }), q), countEl);
 }
-const norm = s => (s || "").normalize("NFKC").replace(/[ً-ٰٟـ]/g, "").replace(/[أإآٱ]/g, "ا").replace(/ة/g, "ه").replace(/ى/g, "ي").replace(/\s+/g, " ").toLowerCase();
+const norm = s => (s || "").normalize("NFKC").replace(/[ً-ٰٟـ]/g, "").replace(/[أإآٱ]/g, "ا").replace(/ة/g, "ه").replace(/ى/g, "ي").replace(/\s+/g, " ").toLowerCase();
 
 function deathsTable(r) {
   const d = r.data || {}, items = d.items || [];
@@ -424,6 +407,7 @@ function insidersTable(r) {
     h("div", { class: "stats" },
       h("div", { class: "stat" }, h("b", { class: "num" }, people.length.toLocaleString("en")), h("span", {}, "شخص / جهة مطلعة")),
       h("div", { class: "stat" }, h("b", { class: "num" }, (d.companies_total || 0).toLocaleString("en")), h("span", {}, "شركة مدرجة")),
+      d.as_of ? h("div", { class: "stat" }, h("b", { class: "num" }, new Date(d.as_of).toLocaleDateString("en-GB", { timeZone: "Asia/Kuwait" })), h("span", {}, "تاريخ سحب البيانات من البورصة")) : null,
       d.companies_failed?.length ? h("div", { class: "stat" }, h("b", { class: "num", style: "color:var(--bad)" }, d.companies_failed.length), h("span", {}, "شركة تعذّرت قراءتها")) : null),
     h("section", { class: "card flush" },
       searchBar("ابحث باسم الشخص أو الشركة", draw, count),
@@ -472,40 +456,131 @@ function viewAdmin(tab) {
   ({ users: adminUsers, sections: adminSections, reports: adminReports })[tab](body);
 }
 
+/* Shows a newly generated password once (used when it could not be emailed). */
+function showPassword(u, pw, isNew) {
+  const dlg = document.getElementById("dlg"), form = document.getElementById("dlgForm");
+  const copy = h("button", { class: "icon-btn", type: "button", title: "نسخ", "aria-label": "نسخ", html: I.copy, onclick: async () => {
+    try { await navigator.clipboard.writeText(`${u.username}\n${pw}`); toast("تم النسخ"); } catch (_) { toast("انسخها يدوياً"); }
+  } });
+  form.replaceChildren(
+    h("div", { class: "dlg-body" },
+      h("h2", {}, isNew ? "تم إنشاء الحساب" : "تم تعيين كلمة سر جديدة"),
+      h("p", { class: "muted" }, "أرسل هذي البيانات للموظف. كلمة السر ما تظهر مرة ثانية، فانسخها الحين."),
+      h("div", { class: "group" },
+        h("div", { class: "item", style: "min-height:52px" }, h("span", { class: "muted grow" }, "اسم المستخدم"), h("b", { class: "ltr" }, u.username)),
+        h("div", { class: "item", style: "min-height:52px" }, h("span", { class: "muted grow" }, "كلمة السر"), h("b", { class: "ltr" }, pw), copy))),
+    h("div", { class: "dlg-actions" }, h("button", { class: "btn", value: "ok" }, "تم")));
+  dlg.showModal();
+}
+
+/* Add / edit a user in a sheet. Resolves after a successful save. */
+function userSheet(u) {
+  const isNew = !u;
+  const dlg = document.getElementById("dlg"), form = document.getElementById("dlgForm");
+  const name = h("input", { class: "input", required: true, value: u?.full_name || "", autocomplete: "off" });
+  const email = h("input", { class: "input", type: "email", required: true, dir: "ltr", value: u?.email || "", autocomplete: "off" });
+  const username = h("input", { class: "input", required: true, dir: "ltr", value: u?.username || "", autocomplete: "off", autocapitalize: "none", spellcheck: "false",
+    pattern: "[a-zA-Z0-9][a-zA-Z0-9._\\-]{2,29}", title: "٣ إلى ٣٠ حرف إنجليزي أو أرقام أو . _ -" });
+  const role = h("select", { class: "input", disabled: u?.id === S.profile.id },
+    h("option", { value: "user", selected: (u?.role || "user") === "user" }, "مستخدم — يشوف التقارير ويحمّلها"),
+    h("option", { value: "admin", selected: u?.role === "admin" }, "مدير — يدير الأداة والمستخدمين"));
+  const err = h("div", { class: "form-err", role: "alert" });
+  const save = h("button", { class: "btn", type: "submit" }, isNew ? "إنشاء الحساب" : "حفظ");
+  return new Promise(resolve => {
+    form.replaceChildren(
+      h("div", { class: "dlg-body" },
+        h("h2", {}, isNew ? "مستخدم جديد" : "تعديل المستخدم"),
+        isNew ? h("p", { class: "muted small" }, "الأداة تسوي كلمة سر للموظف وتعرضها لك بعد الإنشاء.") : null,
+        h("label", { class: "field" }, h("span", {}, "الاسم"), name),
+        h("label", { class: "field" }, h("span", {}, "اسم المستخدم (للدخول)"), username),
+        h("label", { class: "field" }, h("span", {}, "البريد الإلكتروني"), email),
+        h("label", { class: "field" }, h("span", {}, "الصلاحية"), role),
+        err),
+      h("div", { class: "dlg-actions" }, save, h("button", { class: "btn plain", value: "cancel", formnovalidate: true }, "إلغاء")));
+    form.onsubmit = async e => {
+      if (e.submitter && e.submitter.value === "cancel") return;
+      e.preventDefault(); err.textContent = ""; busy(save, true);
+      try {
+        const body = { full_name: name.value.trim(), username: username.value.trim().toLowerCase(), email: email.value.trim() };
+        if (!role.disabled) body.role = role.value;
+        if (isNew) {
+          const r = await usersFn({ action: "create", ...body });
+          dlg.close();
+          if (r.mailed) toast(`تم إنشاء الحساب وإرسال البيانات إلى ${body.email}`);
+          else showPassword(body, r.password, true);
+        } else {
+          await usersFn({ action: "update", id: u.id, ...body });
+          dlg.close(); toast("تم الحفظ");
+        }
+        resolve(true);
+      } catch (ex) { err.textContent = errText(ex); }
+      busy(save, false);
+    };
+    dlg.addEventListener("close", () => { form.onsubmit = null; resolve(false); }, { once: true });
+    dlg.showModal();
+    name.focus();
+  });
+}
+
+function closeMenus() { document.querySelectorAll(".menu.open").forEach(m => m.classList.remove("open")); }
+document.addEventListener("click", e => { if (!e.target.closest(".menu")) closeMenus(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeMenus(); });
+
 async function adminUsers(box) {
   const load = async () => {
-    const { data, error } = await sb.from("profiles").select("*").order("created_at", { ascending: false });
+    const { data, error } = await sb.from("profiles").select("*").order("created_at", { ascending: true });
     if (error) { box.replaceChildren(h("div", { class: "card empty" }, errText(error))); return; }
-    const order = { pending: 0, active: 1, disabled: 2 };
-    data.sort((a, b) => (a.role === "admin" ? -1 : b.role === "admin" ? 1 : order[a.status] - order[b.status]));
-    const pending = data.filter(u => u.status === "pending").length;
-    const call = async (fn, args, msg) => { const { error } = await sb.rpc(fn, args); if (error) toast(errText(error)); else { toast(msg); load(); } };
-    box.replaceChildren(h("section", { class: "card flush" },
-      h("div", { class: "toolbar" }, h("h2", { style: "font-size:1.1rem;margin-inline-end:auto" }, "المستخدمين"),
-        pending ? h("span", { class: "badge warn" }, `${pending} بانتظار الموافقة`) : null),
-      h("ul", { class: "list" }, data.map(u => {
-        const me = u.id === S.profile.id;
-        const actions = [];
-        if (u.role !== "admin") {
-          if (u.status !== "active") actions.push(h("button", { class: "btn sm", onclick: () => call("admin_set_status", { target: u.id, new_status: "active" }, "تم التفعيل") }, u.status === "pending" ? "موافقة" : "تفعيل"));
-          if (u.status === "active") actions.push(h("button", { class: "btn soft sm", onclick: async () => {
-            if (await confirmDlg({ title: "نقل الإدارة", body: `بتصير صلاحية المدير عند ${u.full_name || u.email}، وأنت بتصير مستخدم عادي. متأكد؟`, ok: "انقل الإدارة" }))
-              { const { error } = await sb.rpc("transfer_admin", { target: u.id }); if (error) toast(errText(error)); else { await loadProfile(); toast("تم نقل الإدارة"); location.hash = "#/"; } }
-          } }, "نقل الإدارة له"));
-          if (u.status === "active") actions.push(h("button", { class: "btn ghost sm", onclick: () => call("admin_set_status", { target: u.id, new_status: "disabled" }, "تم الإيقاف") }, "إيقاف"));
-          actions.push(h("button", { class: "btn danger sm", onclick: async () => {
-            if (await confirmDlg({ title: "حذف المستخدم", body: `بينحذف حساب ${u.full_name || u.email} نهائياً. ما ينحذف أي تقرير.`, ok: "حذف", danger: true }))
-              call("admin_delete_user", { target: u.id }, "تم الحذف");
-          } }, u.status === "pending" ? "رفض" : "حذف"));
-        }
-        return h("li", {}, h("div", { class: "item", style: "flex-wrap:wrap" },
-          h("span", { class: "avatar" }, (u.full_name || u.email).slice(0, 1)),
-          h("div", { class: "grow" }, h("div", { class: "title" }, u.full_name || "—", me ? h("span", { class: "muted small" }, " (أنت)") : null), h("div", { class: "meta", dir: "ltr", style: "text-align:right" }, u.email)),
-          u.role === "admin" ? h("span", { class: "badge gold" }, "مدير") : null,
-          u.status === "pending" ? h("span", { class: "badge warn" }, "بانتظار الموافقة") : u.status === "disabled" ? h("span", { class: "badge bad" }, "موقوف") : h("span", { class: "badge ok" }, "فعّال"),
-          h("div", { class: "kv" }, actions)));
-      })),
-      h("div", { class: "notes" }, "المستخدم الجديد يطلب حساب من صفحة الدخول، ويظهر هنا بانتظار موافقتك. نقل الإدارة يحوّل كل صلاحياتك للشخص المختار.")));
+    data.sort((a, b) => (b.role === "admin") - (a.role === "admin") || (a.status === "disabled") - (b.status === "disabled") || (a.full_name || "").localeCompare(b.full_name || "", "ar"));
+
+    const act = async (fn, okMsg) => { try { const r = await fn(); if (okMsg) toast(okMsg); load(); return r; } catch (ex) { toast(errText(ex)); } };
+    const row = u => {
+      const me = u.id === S.profile.id;
+      const items = [
+        ["تعديل البيانات", async () => { if (await userSheet(u)) load(); }],
+        ["كلمة سر جديدة", async () => {
+          if (!(await confirmDlg({ title: "كلمة سر جديدة", body: `بتنعمل كلمة سر جديدة لـ ${u.full_name || u.username} وتظهر لك عشان ترسلها له. كلمة السر الحالية بتوقف.`, ok: "تعيين" }))) return;
+          const r = await act(() => usersFn({ action: "reset_password", id: u.id }));
+          if (r) r.mailed ? toast(`انرسلت كلمة السر الجديدة إلى ${u.email}`) : showPassword(u, r.password, false);
+        }],
+      ];
+      if (!me) {
+        items.push(u.status === "active"
+          ? ["قفل الحساب", async () => {
+              if (await confirmDlg({ title: "قفل الحساب", body: `${u.full_name || u.username} ما بيقدر يدخل الأداة لين تفتح حسابه.`, ok: "قفل", danger: true }))
+                act(() => usersFn({ action: "set_status", id: u.id, status: "disabled" }), "تم قفل الحساب");
+            }, true]
+          : ["فتح الحساب", () => act(() => usersFn({ action: "set_status", id: u.id, status: "active" }), "تم فتح الحساب")]);
+        if (u.status === "active" && u.role !== "admin") items.push(["نقل الإدارة له", async () => {
+          if (!(await confirmDlg({ title: "نقل الإدارة", body: `بتصير صلاحية المدير عند ${u.full_name || u.username}، وأنت بتصير مستخدم عادي.`, ok: "نقل الإدارة" }))) return;
+          try { await usersFn({ action: "transfer_admin", id: u.id }); await loadProfile(); toast("تم نقل الإدارة"); location.hash = "#/"; } catch (ex) { toast(errText(ex)); }
+        }]);
+        items.push(null, ["حذف الحساب", async () => {
+          if (await confirmDlg({ title: "حذف الحساب", body: `بينحذف حساب ${u.full_name || u.username} نهائياً. التقارير ما تنحذف.`, ok: "حذف", danger: true }))
+            act(() => usersFn({ action: "delete", id: u.id }), "تم حذف الحساب");
+        }, true]);
+      }
+      const menu = h("div", { class: "menu" },
+        h("button", { class: "icon-btn", "aria-label": `خيارات ${u.full_name || u.username}`, "aria-haspopup": "menu", html: I.more, onclick: e => {
+          e.stopPropagation(); const m = e.currentTarget.parentElement, was = m.classList.contains("open"); closeMenus(); if (!was) m.classList.add("open");
+        } }),
+        h("div", { class: "menu-pop", role: "menu" }, items.map(it => it
+          ? h("button", { role: "menuitem", class: it[2] ? "destructive" : "", onclick: () => { closeMenus(); it[1](); } }, it[0])
+          : h("hr"))));
+      return h("li", {}, h("div", { class: "item" },
+        h("span", { class: "avatar" }, (u.full_name || u.username || "?").slice(0, 1)),
+        h("div", { class: "grow" },
+          h("div", { class: "title" }, u.full_name || "—", me ? h("span", { class: "muted small", style: "font-weight:400" }, "  (أنت)") : null),
+          h("div", { class: "meta" }, h("span", { class: "ltr" }, "@" + (u.username || "—")), "  ·  ", h("span", { class: "ltr" }, u.email))),
+        u.role === "admin" ? h("span", { class: "badge gold" }, "مدير") : null,
+        u.status === "disabled" ? h("span", { class: "badge bad" }, "مقفول") : null,
+        menu));
+    };
+
+    const add = h("button", { class: "btn sm", onclick: async () => { if (await userSheet(null)) load(); } }, icon("plus"), "مستخدم جديد");
+    box.replaceChildren(h("section", { class: "card flush has-menus" },
+      h("div", { class: "card-title" }, h("h2", {}, `المستخدمين  `, h("span", { class: "muted", style: "font-weight:400" }, data.length)), add),
+      h("ul", { class: "list" }, data.map(row)),
+      h("div", { class: "card-foot" }, "تنشئ حساب الموظف هني وترسل له بيانات الدخول. من زر الخيارات (•••) تقدر تعدّل البيانات واسم المستخدم، وتعيّن كلمة سر جديدة، وتقفل الحساب أو تفتحه، وتنقل الإدارة.")));
   };
   load();
 }
@@ -539,7 +614,7 @@ async function adminSections(box) {
       await sb.from("sections").update({ sort: s.sort === other.sort ? s.sort + dir : s.sort }).eq("key", other.key);
       adminSections(box);
     };
-    const runNow = h("button", { class: "btn soft sm", onclick: async () => {
+    const runNow = h("button", { class: "btn tinted sm", onclick: async () => {
       const p = scheduledPeriod(s);
       if (!(await confirmDlg({ title: "إصدار تقرير الآن", body: `بيصدر "${s.name} ${fmt(kwToday())}" ويتحفظ مع التقارير المحفوظة.`, ok: "إصدار" }))) return;
       const { data, error } = await sb.from("reports").insert({ section_key: s.key, title: `${s.name} ${fmt(kwToday())}`, period_start: p.start, period_end: p.end, kind: "scheduled", requested_by: S.profile.id }).select("id").single();
@@ -572,7 +647,7 @@ async function adminSections(box) {
     h("p", { class: "muted small" }, "الأقسام الجديدة تستخدم محركات البحث الموجودة. نوع بحث جديد كلياً (مصدر مختلف) يحتاج إضافة برمجية في مجلد worker."));
 
   box.replaceChildren(h("div", { class: "grid" },
-    h("section", { class: "card flush" }, h("div", { class: "toolbar" }, h("h2", { style: "font-size:1.1rem" }, "الأقسام والجدولة")), h("ul", { class: "list" }, rows)),
+    h("section", { class: "card flush" }, h("div", { class: "card-title" }, h("h2", {}, "الأقسام والجدولة")), h("ul", { class: "list" }, rows)),
     h("section", { class: "card flush" }, addForm)));
   void kindsUsed;
 }
@@ -593,8 +668,8 @@ async function adminReports(box) {
       h("td", { class: "small" }, r.requested_by ? who[r.requested_by] || "—" : "تلقائي"),
       h("td", { class: "small num" }, fmtTime(r.created_at)),
       h("td", {}, h("div", { class: "kv" },
-        h("button", { class: "btn soft sm", onclick: () => rerun(r) }, "إعادة"),
-        h("button", { class: "btn danger sm", onclick: async () => {
+        h("button", { class: "btn tinted sm", onclick: () => rerun(r) }, "إعادة"),
+        h("button", { class: "btn destructive sm", onclick: async () => {
           if (!(await confirmDlg({ title: "حذف التقرير", body: `"${r.title}" بينحذف نهائياً.`, ok: "حذف", danger: true }))) return;
           const { error } = await sb.from("reports").delete().eq("id", r.id);
           if (error) toast(errText(error)); else { toast("تم الحذف"); load(); }
@@ -603,7 +678,7 @@ async function adminReports(box) {
   };
   filter.addEventListener("change", load);
   box.replaceChildren(h("section", { class: "card flush" },
-    h("div", { class: "toolbar" }, h("h2", { style: "font-size:1.1rem;margin-inline-end:auto" }, "كل التقارير"), filter),
+    h("div", { class: "card-title" }, h("h2", {}, "كل التقارير"), filter),
     h("div", { class: "table-wrap" }, h("table", { class: "t" },
       h("thead", {}, h("tr", {}, h("th", {}, "التقرير"), h("th", {}, "النوع"), h("th", {}, "الحالة"), h("th", {}, "طلبه"), h("th", {}, "التاريخ"), h("th", {}, ""))), tbody))));
   load();
@@ -614,17 +689,16 @@ async function adminReports(box) {
 async function route() {
   if (!configured) return viewNotConfigured();
   const [, a = "", b = ""] = (location.hash || "#/").slice(1).split("/");
-  if (S.recovery) return viewReset();
   if (!S.session) {
     if (S.channel) { sb.removeChannel(S.channel); S.channel = null; }
-    return a === "signup" ? viewSignup() : a === "forgot" ? viewForgot() : viewLogin();
+    return viewLogin();
   }
   if (!S.profile) {
     app.replaceChildren(spinner());
     try { await loadProfile(); } catch (e) { toast(errText(e)); }
-    if (!S.profile) return viewBlocked("pending");
+    if (!S.profile) return viewBlocked();
   }
-  if (S.profile.status !== "active") return viewBlocked(S.profile.status);
+  if (S.profile.status !== "active") return viewBlocked();
   if (!S.sections.length) { try { await loadSections(); } catch (e) { toast(errText(e)); } }
   if (a === "r" && b) return viewReport(b);
   if (a === "admin") return viewAdmin(b);
@@ -638,10 +712,9 @@ if (sb) {
   sb.auth.onAuthStateChange((event, session) => {
     const changedUser = (S.session?.user?.id) !== (session?.user?.id);
     S.session = session;
-    if (event === "PASSWORD_RECOVERY") S.recovery = true;
     if (changedUser) { S.profile = null; S.sections = []; }
-    if (event === "SIGNED_IN" || event === "SIGNED_OUT" || event === "PASSWORD_RECOVERY" || event === "INITIAL_SESSION") {
-      if (event === "SIGNED_IN" && /^#\/(login|signup|forgot)?$/.test(location.hash || "#/")) location.hash = "#/";
+    if (event === "SIGNED_IN" || event === "SIGNED_OUT" || event === "INITIAL_SESSION") {
+      if (event === "SIGNED_IN" && /^#\/(login)?$/.test(location.hash || "#/")) location.hash = "#/";
       setTimeout(route, 0);
     }
   });
