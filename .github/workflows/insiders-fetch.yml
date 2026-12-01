@@ -22,7 +22,7 @@ jobs:
     timeout-minutes: 120
     defaults:
       run:
-        shell: powershell
+        shell: cmd          # PowerShell treats Python's log lines (stderr) as errors
         working-directory: worker
     env:
       SUPABASE_URL: ${{ vars.SUPABASE_URL }}
@@ -33,9 +33,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Python packages (already on this computer; install only if missing)
-        run: |
-          python -c "import httpx, playwright" 2>$null
-          if ($LASTEXITCODE -ne 0) { python -m pip install --user -q -r requirements.txt }
-          exit 0
-      - run: |
-          if ("${{ inputs.force }}" -eq "true") { python main.py fetch-insiders --force } else { python main.py fetch-insiders }
+        run: python -c "import httpx, playwright" || python -m pip install --user -q -r requirements.txt
+      - name: Fetch insiders
+        run: if "${{ inputs.force }}"=="true" (python main.py fetch-insiders --force) else (python main.py fetch-insiders)
