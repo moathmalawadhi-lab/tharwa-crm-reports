@@ -2,6 +2,12 @@
 import os
 from datetime import datetime, timezone
 
+try:  # on the office computer, trust the certificates Windows trusts (company network inspection)
+    import truststore
+    truststore.inject_into_ssl()
+except ImportError:
+    pass
+
 import httpx
 
 
