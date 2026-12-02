@@ -308,6 +308,16 @@ function rangeCard(sec) {
 }
 
 /* ───────── report page ───────── */
+const fmtLong = iso => iso ? new Intl.DateTimeFormat("ar-KW-u-nu-latn", { timeZone: "UTC", weekday: "long", day: "numeric", month: "long", year: "numeric" }).format(new Date(iso.slice(0, 10) + "T00:00:00Z")) : "";
+const fmtDay = iso => new Intl.DateTimeFormat("ar-KW-u-nu-latn", { timeZone: "Asia/Kuwait", day: "numeric", month: "long", year: "numeric" }).format(new Date(iso));
+const n = v => Number(v || 0).toLocaleString("en");
+/* Trim stray punctuation that the sources leave around names (". ", quotes, bullets). */
+const tidy = s => String(s || "").replace(/[\u200e\u200f]/g, "").replace(/^[\s.,،:;•·*"'“”«»\-–—]+|[\s.,،:;•·*"'“”«»\-–—]+$/g, "").replace(/\s+/g, " ");
+const tidyPerson = p => ({ ...p, name: tidy(p.name), name_en: tidy(p.name_en), companies: p.companies.map(c => ({ ...c, company: tidy(c.company), position: tidy(c.position) })) });
+const sortKey = s => s.replace(/^[^\p{L}\p{N}]+/u, "");
+const byName = (a, b) => sortKey(a.name).localeCompare(sortKey(b.name), "ar");
+const tidyItem = x => ({ ...x, name: tidy(x.name), relation: tidy(x.relation) });
+
 async function viewReport(id) {
   shell("reports", spinner());
   const { data: r, error } = await sb.from("reports").select("*").eq("id", id).maybeSingle();
@@ -319,17 +329,8 @@ async function viewReport(id) {
     if (data && (data.status !== r.status)) viewReport(id);
   });
 
-  const head = h("div", { class: "page-head" },
-    h("div", {},
-      h("a", { href: `#/s/${r.section_key}`, class: "btn plain sm no-print", style: "margin:0 -10px 10px" }, icon("back"), sec.name),
-      h("h1", {}, r.title),
-      h("p", { class: "sub muted" },
-        r.period_start !== r.period_end ? `الفترة: من ${fmt(r.period_start)} إلى ${fmt(r.period_end)}` : `بتاريخ ${fmt(r.period_end)}`,
-        r.finished_at ? ` · صدر ${fmtTime(r.finished_at)}` : "",
-        r.kind === "custom" ? " · طلب خاص" : "")),
-    r.status === "done" ? h("div", { class: "kv no-print" },
-      h("button", { class: "btn", onclick: () => exportExcel(r, sec) }, icon("xls"), "تحميل Excel"),
-      h("button", { class: "btn tinted", onclick: () => window.print() }, icon("print"), "PDF / طباعة")) : null);
+  const back = h("a", { href: `#/s/${r.section_key}`, class: "btn plain sm no-print", style: "margin:0 -10px 14px" }, icon("back"), sec.name);
+  const period = r.period_start !== r.period_end ? `من ${fmtLong(r.period_start)} إلى ${fmtLong(r.period_end)}` : fmtLong(r.period_end);
 
   if (r.status !== "done") {
     const box = r.status === "failed"
@@ -337,99 +338,157 @@ async function viewReport(id) {
           S.profile.role === "admin" ? h("button", { class: "btn tinted", style: "margin-top:16px", onclick: () => rerun(r) }, "إعادة التشغيل") : null)
       : h("div", { class: "card empty" }, h("div", { class: "spinner", style: "margin:0 auto 16px" }), h("h2", {}, r.status === "running" ? "جاري البحث في المصادر…" : "بالانتظار…"),
           h("p", { class: "muted", style: "margin-top:8px" }, "البحث يبدأ خلال ١٠ دقائق تقريباً من الطلب. تقدر تسكر الصفحة وترجع لها بعدين."));
-    shell("reports", head, box);
+    shell("reports", back, h("h1", { style: "margin-bottom:20px" }, r.title), box);
     return;
   }
 
-  const body = sec.kind === "insiders" || r.data?.people ? insidersTable(r) : deathsTable(r);
+  const isInsiders = sec.kind === "insiders" || !!r.data?.people;
+  const doc = isInsiders ? insidersReport(r) : deathsReport(r);
   shell("reports",
-    h("div", { class: "print-head" }, h("img", { src: "assets/img/logo.png", alt: "" }), h("div", { style: "text-align:left" }, h("b", {}, r.title), h("div", { class: "small" }, fmtTime(r.finished_at)))),
-    head, body);
+    back,
+    h("article", { class: "report" },
+      h("header", { class: "doc-head" },
+        h("div", { class: "doc-title" },
+          h("div", { class: "doc-kicker" }, "Tharwa CRM Reports · " + sec.name),
+          h("h1", {}, r.title),
+          h("div", { class: "doc-meta" },
+            h("span", {}, isInsiders ? `بيانات بورصة الكويت بتاريخ ${fmtDay(r.data?.as_of || r.finished_at)}` : period),
+            h("span", {}, `صدر ${fmtTime(r.finished_at)}`),
+            r.kind === "custom" ? h("span", {}, "طلب خاص") : null)),
+        h("img", { class: "doc-logo", src: "assets/img/logo.png", alt: "ثروة" })),
+      h("div", { class: "doc-actions no-print" },
+        h("button", { class: "btn", onclick: () => exportExcel(r, sec) }, icon("xls"), "تحميل Excel"),
+        h("button", { class: "btn tinted", onclick: () => printReport() }, icon("print"), "PDF / طباعة")),
+      doc));
 }
 
-function searchBar(placeholder, onInput, countEl) {
+/* Before printing, show every row (the screen shows them in pages). */
+let printAll = null;
+function printReport() { if (printAll) printAll(); setTimeout(() => window.print(), 50); }
+window.addEventListener("beforeprint", () => { if (printAll) printAll(); });
+
+function summary(items) {
+  return h("div", { class: "doc-summary" }, items.filter(Boolean).map(([v, label]) =>
+    h("div", { class: "sum-item" }, h("b", { class: "num" }, v), h("span", {}, label))));
+}
+
+function searchRow(placeholder, onInput, countEl) {
   const q = h("input", { class: "input", type: "search", placeholder, "aria-label": placeholder, oninput: e => onInput(e.target.value.trim()) });
-  return h("div", { class: "toolbar" }, h("label", { class: "search" }, h("span", { html: I.search }), q), countEl);
+  return h("div", { class: "doc-search no-print" }, h("label", { class: "search" }, h("span", { html: I.search }), q), countEl);
 }
-const norm = s => (s || "").normalize("NFKC").replace(/[ً-ٰٟـ]/g, "").replace(/[أإآٱ]/g, "ا").replace(/ة/g, "ه").replace(/ى/g, "ي").replace(/\s+/g, " ").toLowerCase();
+const norm = s => (s || "").normalize("NFKC").replace(/[ً-ٰٟـ]/g, "").replace(/[أإآٱ]/g, "ا").replace(/ة/g, "ه").replace(/ى/g, "ي").replace(/\s+/g, " ").toLowerCase();
 
-function deathsTable(r) {
-  const d = r.data || {}, items = d.items || [];
-  const count = h("span", { class: "muted small" });
-  const tbody = h("tbody");
+function deathsReport(r) {
+  const d = r.data || {};
+  const items = (d.items || []).map(tidyItem).sort((a, b) => (a.date || "").localeCompare(b.date || "") || a.name.localeCompare(b.name, "ar"));
+  const males = items.filter(x => x.gender === "ذكر").length, females = items.filter(x => x.gender === "أنثى").length;
+  const cov = d.coverage || [];
+  const count = h("span", { class: "doc-count" });
+  const body = h("div", { class: "doc-body" });
+
   const draw = term => {
     const t = norm(term);
     const rows = items.filter(x => !t || norm(x.name).includes(t) || norm(x.relation).includes(t));
-    count.textContent = `${rows.length.toLocaleString("en")} من ${items.length.toLocaleString("en")}`;
-    tbody.replaceChildren(...rows.map((x, i) => h("tr", {},
-      h("td", { class: "idx num" }, i + 1),
-      h("td", { style: "min-width:170px" }, h("div", { style: "font-weight:600" }, x.name), x.relation ? h("div", { class: "muted small" }, x.relation) : null),
-      h("td", { class: "num" }, x.age ?? "—"),
-      h("td", { class: "num" }, fmt(x.date)),
-      h("td", {}, h("div", { class: "src-list" }, (x.sources || []).map(s => s.url && /^https:\/\//.test(s.url)
-        ? h("a", { class: "badge", href: s.url, target: "_blank", rel: "noopener" }, s.name) : h("span", { class: "badge" }, s.name)))))));
+    count.textContent = t ? `${n(rows.length)} من ${n(items.length)}` : "";
+    if (!rows.length) { body.replaceChildren(h("div", { class: "empty" }, items.length ? "لا نتائج" : "ما فيه وفيات منشورة في هذه الفترة")); return; }
+    const days = new Map();
+    rows.forEach(x => { const k = (x.date || "").slice(0, 10); if (!days.has(k)) days.set(k, []); days.get(k).push(x); });
+    let i = 0;
+    body.replaceChildren(...[...days].map(([day, list]) => h("section", { class: "day" },
+      h("h2", { class: "day-head" }, h("span", {}, fmtLong(day)), h("span", { class: "day-count" }, `${n(list.length)} ${list.length === 1 ? "حالة" : list.length <= 10 ? "حالات" : "حالة"}`)),
+      h("table", { class: "rt deaths" },
+        h("colgroup", {}, h("col", { class: "c-idx" }), h("col", { class: "c-name" }), h("col", { class: "c-age" }), h("col", { class: "c-gender" }), h("col", { class: "c-src" })),
+        h("thead", {}, h("tr", {}, h("th", {}, "#"), h("th", {}, "الاسم"), h("th", {}, "العمر"), h("th", {}, "الجنس"), h("th", {}, "المصدر"))),
+        h("tbody", {}, list.map(x => h("tr", {},
+          h("td", { class: "num muted" }, ++i),
+          h("td", {}, h("div", { class: "nm" }, x.name), x.relation ? h("div", { class: "sub" }, x.relation) : null),
+          h("td", { class: "num" }, x.age ?? "—"),
+          h("td", {}, x.gender && x.gender !== "غير معروف" ? x.gender : "—"),
+          h("td", { class: "src" }, (x.sources || []).map(s => s.name).join("، ")))))))));
   };
   draw("");
-  const cov = d.coverage || [];
-  const males = items.filter(x => x.gender === "ذكر").length, females = items.filter(x => x.gender === "أنثى").length;
-  return h("div", { class: "grid" },
-    h("div", { class: "stats" },
-      h("div", { class: "stat" }, h("b", { class: "num" }, items.length.toLocaleString("en")), h("span", {}, "إجمالي المتوفين")),
-      h("div", { class: "stat" }, h("b", { class: "num" }, males), h("span", {}, "ذكور")),
-      h("div", { class: "stat" }, h("b", { class: "num" }, females), h("span", {}, "إناث")),
-      h("div", { class: "stat" }, h("b", { class: "num" }, cov.filter(c => (c.ok_days || []).length).length), h("span", {}, "صحف تمت قراءتها"))),
-    h("section", { class: "card flush" },
-      searchBar("ابحث بالاسم", draw, count),
-      items.length ? h("div", { class: "table-wrap" }, h("table", { class: "t" },
-        h("thead", {}, h("tr", {}, h("th", {}, "#"), h("th", {}, "الاسم"), h("th", {}, "العمر"), h("th", {}, "تاريخ النشر"), h("th", {}, "المصدر"))), tbody))
-        : h("div", { class: "empty" }, "ما فيه وفيات منشورة في هذه الفترة"),
-      cov.length ? h("div", { class: "notes" }, h("b", { style: "color:var(--ink)" }, "تغطية المصادر"),
-        cov.map(c => h("div", {}, `${c.source}: ${c.ok_days?.length || 0} يوم`, c.missing_days?.length ? ` — لم يُعثر على صفحة وفيات بتاريخ: ${c.missing_days.map(fmt).join("، ")}` : ""))) : null,
-      (d.notes || []).length ? h("div", { class: "notes" }, d.notes.map(n => h("div", {}, n))) : null));
+  printAll = null;
+
+  const missing = cov.filter(c => (c.missing_days || []).length);
+  return h("div", {},
+    summary([[n(items.length), "إجمالي الوفيات"], [n(males), "ذكور"], [n(females), "إناث"], [n(cov.filter(c => (c.ok_days || []).length).length), "صحف تمت قراءتها"]]),
+    searchRow("ابحث بالاسم", draw, count),
+    body,
+    cov.length ? h("footer", { class: "doc-notes" },
+      h("h3", {}, "المصادر"),
+      h("table", { class: "rt notes-t" },
+        h("tbody", {}, cov.map(c => h("tr", {},
+          h("td", { class: "nm" }, c.source),
+          h("td", {}, (c.ok_days || []).length ? `${n((c.ok_days || []).length)} يوم` : "لا توجد صفحة وفيات في الفترة"))))),
+      missing.length ? h("p", { class: "muted small" }, "أيام لم تُنشر فيها وفيات في بعض الصحف: " + missing.map(c => `${c.source} (${c.missing_days.map(fmt).join("، ")})`).join(" · ")) : null,
+      (d.notes || []).map(t => h("p", { class: "muted small" }, t))) : null);
 }
 
-function insidersTable(r) {
-  const d = r.data || {}, people = d.people || [];
-  const count = h("span", { class: "muted small" });
+function insidersReport(r) {
+  const d = r.data || {};
+  const people = (d.people || []).map(tidyPerson).sort(byName);
+  const totalLinks = people.reduce((s, p) => s + p.companies.length, 0);
+  const count = h("span", { class: "doc-count" });
   const tbody = h("tbody");
+  const more = h("div", { class: "doc-more no-print" });
+  const PAGE = 150;
+  let rows = people, shown = 0;
+
+  const rowOf = (p, i) => h("tr", {},
+    h("td", { class: "num muted" }, i + 1),
+    h("td", {}, h("div", { class: "nm" }, p.name), p.name_en ? h("div", { class: "sub ltr" }, p.name_en) : null),
+    h("td", {}, h("ul", { class: "cos" }, p.companies.map(c => h("li", {},
+      h("span", { class: "co-name" }, c.company),
+      c.position ? h("span", { class: "co-pos" }, c.position) : null)))));
+  const renderMore = all => {
+    const next = all ? rows.length : Math.min(rows.length, shown + PAGE);
+    tbody.append(...rows.slice(shown, next).map((p, k) => rowOf(p, shown + k)));
+    shown = next;
+    more.replaceChildren(shown < rows.length
+      ? h("button", { class: "btn tinted", onclick: () => renderMore(false) }, `عرض المزيد (${n(rows.length - shown)} متبقي)`)
+      : null);
+  };
   const draw = term => {
     const t = norm(term);
-    const rows = people.filter(p => !t || norm(p.name).includes(t) || norm(p.name_en).includes(t) || p.companies.some(c => norm(c.company).includes(t)));
-    count.textContent = `${rows.length.toLocaleString("en")} من ${people.length.toLocaleString("en")}`;
-    tbody.replaceChildren(...rows.slice(0, 3000).map((p, i) => h("tr", {},
-      h("td", { class: "idx num" }, i + 1),
-      h("td", { style: "min-width:200px" }, h("div", { style: "font-weight:600" }, p.name), p.name_en ? h("div", { class: "muted small", dir: "ltr", style: "text-align:right" }, p.name_en) : null),
-      h("td", { class: "num" }, p.companies.length),
-      h("td", {}, h("div", { class: "chips" }, p.companies.map(c => h("span", { class: "co" }, c.company, h("small", {}, [c.position, c.code ? `#${c.code}` : ""].filter(Boolean).join(" · ")))))))));
+    rows = people.filter(p => !t || norm(p.name).includes(t) || norm(p.name_en).includes(t) || p.companies.some(c => norm(c.company).includes(t)));
+    count.textContent = t ? `${n(rows.length)} من ${n(people.length)}` : "";
+    tbody.replaceChildren(); shown = 0;
+    if (!rows.length) { tbody.append(h("tr", {}, h("td", { colspan: 3, class: "empty" }, "لا نتائج"))); more.replaceChildren(); return; }
+    renderMore(false);
   };
   draw("");
-  return h("div", { class: "grid" },
-    h("div", { class: "stats" },
-      h("div", { class: "stat" }, h("b", { class: "num" }, people.length.toLocaleString("en")), h("span", {}, "شخص / جهة مطلعة")),
-      h("div", { class: "stat" }, h("b", { class: "num" }, (d.companies_total || 0).toLocaleString("en")), h("span", {}, "شركة مدرجة")),
-      d.as_of ? h("div", { class: "stat" }, h("b", { class: "num" }, new Date(d.as_of).toLocaleDateString("en-GB", { timeZone: "Asia/Kuwait" })), h("span", {}, "تاريخ سحب البيانات من البورصة")) : null,
-      d.companies_failed?.length ? h("div", { class: "stat" }, h("b", { class: "num", style: "color:var(--bad)" }, d.companies_failed.length), h("span", {}, "شركة تعذّرت قراءتها")) : null),
-    h("section", { class: "card flush" },
-      searchBar("ابحث باسم الشخص أو الشركة", draw, count),
-      h("div", { class: "table-wrap" }, h("table", { class: "t" },
-        h("thead", {}, h("tr", {}, h("th", {}, "#"), h("th", {}, "الاسم"), h("th", {}, "عدد الشركات"), h("th", {}, "الشركات المطلع فيها"))), tbody)),
-      d.companies_failed?.length ? h("div", { class: "notes" }, "لم تُقرأ هذه الشركات: " + d.companies_failed.map(c => `${c.company || ""} (${c.code})`).join("، ")) : null));
+  printAll = () => renderMore(true);
+
+  return h("div", {},
+    summary([[n(people.length), "شخص وجهة مطلعة"], [n(d.companies_total), "شركة مدرجة"], [n(totalLinks), "صفة اطّلاع"],
+      d.companies_failed?.length ? [n(d.companies_failed.length), "شركة تعذّرت قراءتها"] : null]),
+    searchRow("ابحث باسم الشخص أو الشركة", draw, count),
+    h("div", { class: "doc-body" },
+      h("table", { class: "rt insiders" },
+        h("colgroup", {}, h("col", { class: "c-idx" }), h("col", { class: "c-person" }), h("col", { class: "c-cos" })),
+        h("thead", {}, h("tr", {}, h("th", {}, "#"), h("th", {}, "الاسم"), h("th", {}, "الشركات والمنصب"))),
+        tbody),
+      more),
+    d.companies_failed?.length ? h("footer", { class: "doc-notes" }, h("p", { class: "muted small" }, "لم تُقرأ هذه الشركات: " + d.companies_failed.map(c => `${c.company || ""} (${c.code})`).join("، "))) : null);
 }
 
 function exportExcel(r, sec) {
   const d = r.data || {};
   const wb = XLSX.utils.book_new();
   wb.Workbook = { Views: [{ RTL: true }] };
+  const sheet = (rows, widths) => { const ws = XLSX.utils.json_to_sheet(rows); ws["!cols"] = widths.map(w => ({ wch: w })); ws["!views"] = [{ RTL: true }]; return ws; };
   if (d.people) {
-    const byPerson = d.people.map((p, i) => ({ "#": i + 1, "الاسم": p.name, "الاسم بالإنجليزي": p.name_en || "", "عدد الشركات": p.companies.length,
-      "الشركات": p.companies.map(c => `${c.company}${c.position ? " (" + c.position + ")" : ""}`).join(" | ") }));
-    const flat = d.people.flatMap(p => p.companies.map(c => ({ "الاسم": p.name, "الاسم بالإنجليزي": p.name_en || "", "رقم السهم": c.code, "الشركة": c.company, "المنصب / العلاقة": c.position || "", "القائمة": c.list || "" })));
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(byPerson), "حسب الشخص");
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(flat), "تفصيلي");
+    const people = d.people.map(tidyPerson).sort(byName);
+    const flat = people.flatMap(p => p.companies.map(c => ({ "الاسم": p.name, "الاسم بالإنجليزي": p.name_en || "", "الشركة": c.company, "رقم السهم": c.code, "المنصب / الصفة": c.position || "", "السوق": c.market || "" })));
+    const byPerson = people.map((p, i) => ({ "#": i + 1, "الاسم": p.name, "الاسم بالإنجليزي": p.name_en || "", "عدد الشركات": p.companies.length,
+      "الشركات": p.companies.map(c => c.company + (c.position ? ` (${c.position})` : "")).join(" | ") }));
+    XLSX.utils.book_append_sheet(wb, sheet(flat, [32, 30, 34, 10, 40, 14]), "المطلعين");
+    XLSX.utils.book_append_sheet(wb, sheet(byPerson, [6, 32, 30, 12, 90]), "ملخص حسب الشخص");
   } else {
-    const rows = (d.items || []).map((x, i) => ({ "#": i + 1, "الاسم": x.name, "صلة": x.relation || "", "العمر": x.age ?? "", "الجنس": x.gender || "",
-      "تاريخ النشر": fmt(x.date), "المصادر": (x.sources || []).map(s => s.name).join("، ") }));
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), "الوفيات");
+    const items = (d.items || []).map(tidyItem).sort((a, b) => (a.date || "").localeCompare(b.date || "") || a.name.localeCompare(b.name, "ar"));
+    const rows = items.map((x, i) => ({ "#": i + 1, "تاريخ النشر": fmt(x.date), "اليوم": fmtLong(x.date).split("،")[0], "الاسم": x.name, "الصلة": x.relation || "",
+      "العمر": x.age ?? "", "الجنس": x.gender && x.gender !== "غير معروف" ? x.gender : "", "المصدر": (x.sources || []).map(s => s.name).join("، ") }));
+    XLSX.utils.book_append_sheet(wb, sheet(rows, [6, 12, 10, 36, 34, 8, 8, 24]), "الوفيات");
   }
   const name = r.title.replace(/[\\/:*?"<>|]/g, "-") + ".xlsx";
   XLSX.writeFile(wb, name);
