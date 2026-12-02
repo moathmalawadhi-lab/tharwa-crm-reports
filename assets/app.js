@@ -481,26 +481,99 @@ function insidersReport(r) {
     d.companies_failed?.length ? h("footer", { class: "doc-notes" }, h("p", { class: "muted small" }, "لم تُقرأ هذه الشركات: " + d.companies_failed.map(c => `${c.company || ""} (${c.code})`).join("، "))) : null);
 }
 
-function exportExcel(r, sec) {
+/* ───────── Excel export (formatted, Tharwa colours) ───────── */
+function loadScript(src) {
+  return new Promise((res, rej) => { const s = document.createElement("script"); s.src = src; s.onload = res; s.onerror = rej; document.head.append(s); });
+}
+
+async function exportExcel(r, sec) {
+  toast("جاري تجهيز ملف Excel…");
+  try {
+    if (!window.ExcelJS) await loadScript("https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js");
+  } catch (_) { toast("تعذّر تحميل أداة Excel، حاول مرة ثانية"); return; }
   const d = r.data || {};
-  const wb = XLSX.utils.book_new();
-  wb.Workbook = { Views: [{ RTL: true }] };
-  const sheet = (rows, widths) => { const ws = XLSX.utils.json_to_sheet(rows); ws["!cols"] = widths.map(w => ({ wch: w })); ws["!views"] = [{ RTL: true }]; return ws; };
-  if (d.people) {
+  const NAVY = "FF1D2B38", GOLD = "FFCAAA77", BAND = "FFEEF2F4", LINE = "FFD9E1E5", WHITE = "FFFFFFFF";
+  const font = (o = {}) => ({ name: "Arial", size: 11, color: { argb: "FF1D2B38" }, ...o });
+  const fill = argb => ({ type: "pattern", pattern: "solid", fgColor: { argb } });
+  const border = { top: { style: "thin", color: { argb: LINE } }, bottom: { style: "thin", color: { argb: LINE } },
+                   left: { style: "thin", color: { argb: LINE } }, right: { style: "thin", color: { argb: LINE } } };
+
+  const isInsiders = !!d.people;
+  const wb = new ExcelJS.Workbook();
+  wb.creator = "Tharwa CRM Reports";
+  const ws = wb.addWorksheet(isInsiders ? "المطلعين" : "الوفيات", {
+    views: [{ rightToLeft: true, state: "frozen", ySplit: 4 }],
+    pageSetup: { paperSize: 9, orientation: "landscape", fitToPage: true, fitToWidth: 1, fitToHeight: 0,
+                 margins: { left: 0.4, right: 0.4, top: 0.5, bottom: 0.5, header: 0.2, footer: 0.2 } },
+  });
+
+  const cols = isInsiders
+    ? [["#", 6], ["الاسم", 38], ["الاسم بالإنجليزي", 34], ["الشركة", 40], ["المنصب / الصفة", 44], ["السوق", 15], ["رقم السهم", 11]]
+    : [["#", 6], ["تاريخ النشر", 14], ["اليوم", 11], ["الاسم", 38], ["الصلة", 40], ["العمر", 8], ["الجنس", 9], ["المصدر", 34]];
+  ws.columns = cols.map(([, w]) => ({ width: w }));
+  const last = cols.length;
+
+  // Rows 1-3: title band (navy), details, thin gold line
+  ws.mergeCells(1, 1, 1, last);
+  const t = ws.getCell(1, 1);
+  t.value = r.title; t.font = font({ size: 16, bold: true, color: { argb: WHITE } }); t.fill = fill(NAVY);
+  t.alignment = { horizontal: "right", vertical: "middle", indent: 1 };
+  ws.getRow(1).height = 34;
+  ws.mergeCells(2, 1, 2, last);
+  const sub = ws.getCell(2, 1);
+  const period = r.period_start !== r.period_end ? `الفترة: من ${fmt(r.period_start)} إلى ${fmt(r.period_end)}` : `التاريخ: ${fmt(r.period_end)}`;
+  sub.value = (isInsiders ? `بيانات بورصة الكويت بتاريخ ${fmt((d.as_of || r.finished_at || "").slice(0, 10))}` : period) + `   |   Tharwa CRM Reports`;
+  sub.font = font({ size: 11, color: { argb: "FFBEC9CE" } }); sub.fill = fill(NAVY);
+  sub.alignment = { horizontal: "right", vertical: "middle", indent: 1 };
+  ws.getRow(2).height = 22;
+  ws.mergeCells(3, 1, 3, last);
+  ws.getCell(3, 1).fill = fill(GOLD);
+  ws.getRow(3).height = 4;
+
+  // Row 4: column headers
+  const head = ws.getRow(4);
+  cols.forEach(([label], i) => {
+    const c = head.getCell(i + 1);
+    c.value = label; c.font = font({ bold: true, color: { argb: WHITE } }); c.fill = fill("FF273B48");
+    c.alignment = { horizontal: "center", vertical: "middle", wrapText: true }; c.border = border;
+  });
+  head.height = 24;
+
+  // Data rows, shaded in alternate groups (one group = one day / one person)
+  const addRow = (values, shaded, firstOfGroup) => {
+    const row = ws.addRow(values);
+    row.eachCell({ includeEmpty: true }, (c, i) => {
+      c.font = font({ bold: firstOfGroup && i === (isInsiders ? 2 : 4) });
+      c.alignment = { horizontal: [1, 6, 7].includes(i) && !isInsiders ? "center" : (isInsiders && [1, 7].includes(i) ? "center" : "right"), vertical: "top", wrapText: true };
+      c.border = border;
+      if (shaded) c.fill = fill(BAND);
+    });
+  };
+
+  if (isInsiders) {
     const people = d.people.map(tidyPerson).sort(byName);
-    const flat = people.flatMap(p => p.companies.map(c => ({ "الاسم": p.name, "الاسم بالإنجليزي": p.name_en || "", "الشركة": c.company, "رقم السهم": c.code, "المنصب / الصفة": c.position || "", "السوق": c.market || "" })));
-    const byPerson = people.map((p, i) => ({ "#": i + 1, "الاسم": p.name, "الاسم بالإنجليزي": p.name_en || "", "عدد الشركات": p.companies.length,
-      "الشركات": p.companies.map(c => c.company + (c.position ? ` (${c.position})` : "")).join(" | ") }));
-    XLSX.utils.book_append_sheet(wb, sheet(flat, [32, 30, 34, 10, 40, 14]), "المطلعين");
-    XLSX.utils.book_append_sheet(wb, sheet(byPerson, [6, 32, 30, 12, 90]), "ملخص حسب الشخص");
+    let no = 0;
+    people.forEach((p, gi) => {
+      no++;
+      p.companies.forEach((c, k) => addRow([k ? "" : no, p.name, p.name_en || "", c.company, c.position || "", c.market || "", c.code ? Number(c.code) : ""], gi % 2 === 1, k === 0));
+    });
   } else {
     const items = (d.items || []).map(tidyItem).sort((a, b) => (a.date || "").localeCompare(b.date || "") || a.name.localeCompare(b.name, "ar"));
-    const rows = items.map((x, i) => ({ "#": i + 1, "تاريخ النشر": fmt(x.date), "اليوم": fmtLong(x.date).split("،")[0], "الاسم": x.name, "الصلة": x.relation || "",
-      "العمر": x.age ?? "", "الجنس": x.gender && x.gender !== "غير معروف" ? x.gender : "", "المصدر": (x.sources || []).map(s => s.name).join("، ") }));
-    XLSX.utils.book_append_sheet(wb, sheet(rows, [6, 12, 10, 36, 34, 8, 8, 24]), "الوفيات");
+    let day = null, g = -1;
+    items.forEach((x, i) => {
+      if (x.date !== day) { day = x.date; g++; }
+      addRow([i + 1, fmt(x.date), fmtLong(x.date).split("،")[0], x.name, x.relation || "", x.age ?? "",
+        x.gender && x.gender !== "غير معروف" ? x.gender : "", (x.sources || []).map(s => s.name).join("، ")], g % 2 === 1, true);
+    });
   }
-  const name = r.title.replace(/[\\/:*?"<>|]/g, "-") + ".xlsx";
-  XLSX.writeFile(wb, name);
+  ws.autoFilter = { from: { row: 4, column: 1 }, to: { row: 4, column: last } };
+  ws.pageSetup.printTitlesRow = "4:4";
+
+  const buf = await wb.xlsx.writeBuffer();
+  const url = URL.createObjectURL(new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
+  const a = h("a", { href: url, download: r.title.replace(/[\\/:*?"<>|]/g, "-") + ".xlsx" });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 
 async function rerun(r) {
