@@ -152,7 +152,8 @@ function accountSheet() {
   dlg.showModal();
 }
 function shell(active, ...content) {
-  app.replaceChildren(topbar(active), h("main", { class: "wrap fade-in" }, ...content));
+  const wide = content.some(c => c instanceof Element && c.classList.contains("report"));
+  app.replaceChildren(topbar(active), h("main", { class: "wrap fade-in" + (wide ? " wide" : "") }, ...content));
 }
 async function logout() { await sb.auth.signOut(); location.hash = "#/login"; }
 
@@ -356,10 +357,11 @@ async function viewReport(id) {
             h("span", {}, `صدر ${fmtTime(r.finished_at)}`),
             r.kind === "custom" ? h("span", {}, "طلب خاص") : null)),
         h("img", { class: "doc-logo", src: "assets/img/logo.png", alt: "ثروة" })),
-      h("div", { class: "doc-actions no-print" },
-        h("button", { class: "btn", onclick: () => exportExcel(r, sec) }, icon("xls"), "تحميل Excel"),
-        h("button", { class: "btn tinted", onclick: () => printReport() }, icon("print"), "PDF / طباعة")),
-      doc));
+      h("div", { class: "doc-inner" },
+        h("div", { class: "doc-actions no-print" },
+          h("button", { class: "btn", onclick: () => exportExcel(r, sec) }, icon("xls"), "تحميل Excel"),
+          h("button", { class: "btn tinted", onclick: () => printReport() }, icon("print"), "PDF / طباعة")),
+        doc)));
 }
 
 /* Before printing, show every row (the screen shows them in pages). */
@@ -434,15 +436,22 @@ function insidersReport(r) {
   const PAGE = 150;
   let rows = people, shown = 0;
 
-  const rowOf = (p, i) => h("tr", {},
-    h("td", { class: "num muted" }, i + 1),
-    h("td", {}, h("div", { class: "nm" }, p.name), p.name_en ? h("div", { class: "sub ltr" }, p.name_en) : null),
-    h("td", {}, h("ul", { class: "cos" }, p.companies.map(c => h("li", {},
-      h("span", { class: "co-name" }, c.company),
-      c.position ? h("span", { class: "co-pos" }, c.position) : null)))));
+  /* One band row per person, then one row per company they are an insider in. */
+  const rowsOf = (p, i) => [
+    h("tr", { class: "grp" }, h("td", { colspan: 4 },
+      h("div", { class: "grp-in" },
+        h("span", { class: "grp-no num" }, i + 1),
+        h("span", { class: "grp-name" }, p.name),
+        p.name_en && p.name_en !== p.name ? h("span", { class: "grp-en ltr" }, p.name_en) : null,
+        h("span", { class: "grp-count" }, `${n(p.companies.length)} ${p.companies.length === 1 ? "شركة" : p.companies.length <= 10 ? "شركات" : "شركة"}`)))),
+    ...p.companies.map(c => h("tr", {},
+      h("td", { class: "co-name" }, c.company),
+      h("td", {}, c.position || "—"),
+      h("td", {}, c.market || "—"),
+      h("td", { class: "num" }, c.code || "—")))];
   const renderMore = all => {
     const next = all ? rows.length : Math.min(rows.length, shown + PAGE);
-    tbody.append(...rows.slice(shown, next).map((p, k) => rowOf(p, shown + k)));
+    tbody.append(...rows.slice(shown, next).flatMap((p, k) => rowsOf(p, shown + k)));
     shown = next;
     more.replaceChildren(shown < rows.length
       ? h("button", { class: "btn tinted", onclick: () => renderMore(false) }, `عرض المزيد (${n(rows.length - shown)} متبقي)`)
@@ -453,7 +462,7 @@ function insidersReport(r) {
     rows = people.filter(p => !t || norm(p.name).includes(t) || norm(p.name_en).includes(t) || p.companies.some(c => norm(c.company).includes(t)));
     count.textContent = t ? `${n(rows.length)} من ${n(people.length)}` : "";
     tbody.replaceChildren(); shown = 0;
-    if (!rows.length) { tbody.append(h("tr", {}, h("td", { colspan: 3, class: "empty" }, "لا نتائج"))); more.replaceChildren(); return; }
+    if (!rows.length) { tbody.append(h("tr", {}, h("td", { colspan: 4, class: "empty" }, "لا نتائج"))); more.replaceChildren(); return; }
     renderMore(false);
   };
   draw("");
@@ -465,8 +474,8 @@ function insidersReport(r) {
     searchRow("ابحث باسم الشخص أو الشركة", draw, count),
     h("div", { class: "doc-body" },
       h("table", { class: "rt insiders" },
-        h("colgroup", {}, h("col", { class: "c-idx" }), h("col", { class: "c-person" }), h("col", { class: "c-cos" })),
-        h("thead", {}, h("tr", {}, h("th", {}, "#"), h("th", {}, "الاسم"), h("th", {}, "الشركات والمنصب"))),
+        h("colgroup", {}, h("col", { class: "c-co" }), h("col", { class: "c-pos" }), h("col", { class: "c-mkt" }), h("col", { class: "c-code" })),
+        h("thead", {}, h("tr", {}, h("th", {}, "الشركة"), h("th", {}, "المنصب / الصفة"), h("th", {}, "السوق"), h("th", {}, "رقم السهم"))),
         tbody),
       more),
     d.companies_failed?.length ? h("footer", { class: "doc-notes" }, h("p", { class: "muted small" }, "لم تُقرأ هذه الشركات: " + d.companies_failed.map(c => `${c.company || ""} (${c.code})`).join("، "))) : null);
